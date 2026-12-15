@@ -22,6 +22,12 @@ const SESSION_IDLE = 3600;        // a session ends after this long without a re
 const SESSIONS_PER_USER = 10;     // oldest is ended when a user exceeds this
 const NONCE_TTL = 300;
 
+/** Who signed block `i` of a token, for the attenuation demo's table. */
+function signerOf(i, block) {
+  if (i === 0) return 'issuer';
+  return block.payload.by ? 'previous holder' : '?';
+}
+
 export async function createRelyingParty(opts = {}) {
   const origin = opts.origin ?? cfg.RP;
   const issuer = opts.issuer ?? cfg.ISSUER;
@@ -156,7 +162,7 @@ export async function createRelyingParty(opts = {}) {
       const thief = await boundFetch(serverKey, url, { token: sub });
       return {
         blocks: parseToken(sub).map((b, i) => ({
-          i, signedBy: i === 0 ? 'issuer' : (b.payload.by ? 'previous holder' : '?'),
+          i, signedBy: signerOf(i, b),
           ...Object.fromEntries(['sub', 'aud', 'exp', 'grants', 'cnf', 'gid'].filter((k) => k in b.payload).map((k) => [k, b.payload[k]])),
         })),
         attempts: [
@@ -170,7 +176,10 @@ export async function createRelyingParty(opts = {}) {
     ['POST /api/logout', async (ctx) => {
       // Ending a session takes the session key, like everything else on it.
       // The cookie is cleared either way.
-      const s = await requireSession(ctx).catch((e) => { if (e.code === 'use_nonce') throw e; return null; });
+      const s = await requireSession(ctx).catch((e) => {
+        if (e.code === 'use_nonce') throw e;
+        return null;
+      });
       if (s) sessions.delete(ctx.cookies.rp_sid);
       ctx.res.setHeader('set-cookie', cookie(origin, 'rp_sid', '', 0));
       return { ok: !!s };

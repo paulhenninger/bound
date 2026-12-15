@@ -7,7 +7,7 @@ const b64u = (b) => Buffer.from(b).toString('base64url');
 const sha256 = (b) => createHash('sha256').update(b).digest();
 
 export class SoftAuthenticator {
-  constructor() { this.creds = []; }
+  creds = [];
 
   #authData(rpId, flags, counter, credId) {
     const c = Buffer.alloc(4); c.writeUInt32BE(counter);

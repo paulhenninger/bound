@@ -34,7 +34,10 @@ export function createResourceServer(opts = {}) {
     return auth.token;
   }
 
-  const list = (sub) => { if (!notes.has(sub)) notes.set(sub, []); return notes.get(sub); };
+  const list = (sub) => {
+    if (!notes.has(sub)) notes.set(sub, []);
+    return notes.get(sub);
+  };
 
   const routes = [
     ['GET /notes/', async (ctx) => {

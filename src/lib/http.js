@@ -36,6 +36,72 @@ export function cookie(origin, name, value, maxAge) {
  *   rate:   per-address limit on all requests, { rate (per second), burst },
  *           or false. Endpoints add stricter limits of their own.
  */
+/** The request body, refused past 1 MiB. */
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) {
+    size += c.length;
+    if (size > 1 << 20) throw new HttpError(413, 'too_large');
+    chunks.push(c);
+  }
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+/** The request target as a URL, which must be on this server's own origin. */
+function requestUrl(req, origin) {
+  let url;
+  try { url = new URL(req.url, origin); } catch { throw new HttpError(400, 'invalid_request', 'bad request target'); }
+  if (url.origin !== new URL(origin).origin) throw new HttpError(400, 'invalid_request', 'bad request target');
+  return url;
+}
+
+/** The body parsed as a JSON object (an empty body is `{}`). */
+function parseJsonObject(body) {
+  let v;
+  try { v = JSON.parse(Buffer.from(body).toString('utf8') || '{}'); } catch { throw new HttpError(400, 'invalid_json'); }
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'invalid_json', 'expected a JSON object');
+  return v;
+}
+
+/** The first route for this method whose pattern matches the path, with its params. */
+function findRoute(routes, method, pathname) {
+  for (const [pattern, handler] of routes) {
+    const [m, p] = pattern.split(' ');
+    if (m !== method) continue;
+    const params = matchPath(p, pathname);
+    if (params) return { handler, params };
+  }
+  return null;
+}
+
+/**
+ * A file from the first static directory that has it, or null. A path that
+ * escapes its directory ends the search rather than trying the next one.
+ */
+async function readStatic(staticDirs, pathname) {
+  for (const [prefix, dir] of Object.entries(staticDirs)) {
+    if (!pathname.startsWith(prefix)) continue;
+    const rel = pathname.slice(prefix.length) || 'index.html';
+    const file = normalize(join(dir, rel));
+    if (!file.startsWith(normalize(dir) + sep) && file !== normalize(dir)) return null;
+    try {
+      return { data: await readFile(file), type: MIME[extname(file)] ?? 'application/octet-stream' };
+    } catch { /* fall through */ }
+  }
+  return null;
+}
+
+/** An HttpError (or anything carrying a 4xx/5xx status) as itself; anything else as a 500. */
+function sendError(send, e) {
+  if (e instanceof HttpError || (Number.isInteger(e?.status) && e.status >= 400 && e.status < 600)) {
+    send(e.status, { error: e.code ?? 'error', error_description: e.message }, e.headers ?? {});
+  } else {
+    console.error(e);
+    send(500, { error: 'server_error' });
+  }
+}
+
 export function createServer({ origin, routes, staticDirs = {}, cors, headers: baseHeaders = {}, nonces, rate = { rate: 50, burst: 500 } }) {
   const limiter = rate ? new RateLimiter(rate) : null;
   const handle = async (req, res) => {
@@ -56,64 +122,39 @@ export function createServer({ origin, routes, staticDirs = {}, cors, headers: b
     };
     try {
       limiter?.take(req.socket.remoteAddress ?? 'unknown');
-      const chunks = [];
-      let size = 0;
-      for await (const c of req) { size += c.length; if (size > 1 << 20) throw new HttpError(413, 'too_large'); chunks.push(c); }
-      const body = new Uint8Array(Buffer.concat(chunks));
-      let url;
-      try { url = new URL(req.url, origin); } catch { throw new HttpError(400, 'invalid_request', 'bad request target'); }
-      if (url.origin !== new URL(origin).origin) throw new HttpError(400, 'invalid_request', 'bad request target');
+      const body = await readBody(req);
+      const url = requestUrl(req, origin);
       ctx = {
         ...ctx, url, body, method: req.method, send,
         // The public URL this request was addressed to, as the client signed it.
         fullUrl: new URL(url.pathname + url.search, origin).href,
-        json() {
-          let v;
-          try { v = JSON.parse(Buffer.from(body).toString('utf8') || '{}'); } catch { throw new HttpError(400, 'invalid_json'); }
-          if (!v || typeof v !== 'object' || Array.isArray(v)) throw new HttpError(400, 'invalid_json', 'expected a JSON object');
-          return v;
-        },
+        json: () => parseJsonObject(body),
         cookies: parseCookies(req.headers.cookie),
         nonce: nonces ? await nonces.current() : undefined,
       };
       if (req.method === 'OPTIONS' && cors) return send(204, '', {});
-      for (const [pattern, handler] of routes) {
-        const [m, p] = pattern.split(' ');
-        if (m !== req.method) continue;
-        const match = matchPath(p, url.pathname);
-        if (!match) continue;
-        ctx.params = match;
-        const out = await handler(ctx);
+      const route = findRoute(routes, req.method, url.pathname);
+      if (route) {
+        ctx.params = route.params;
+        const out = await route.handler(ctx);
         if (out !== undefined && !res.headersSent) send(200, out);
         return;
       }
-      if (req.method === 'GET') {
-        for (const [prefix, dir] of Object.entries(staticDirs)) {
-          if (!url.pathname.startsWith(prefix)) continue;
-          let rel = url.pathname.slice(prefix.length) || 'index.html';
-          const file = normalize(join(dir, rel));
-          if (!file.startsWith(normalize(dir) + sep) && file !== normalize(dir)) break;
-          try {
-            const data = await readFile(file);
-            return send(200, data, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-          } catch { /* fall through */ }
-        }
-      }
+      const file = req.method === 'GET' ? await readStatic(staticDirs, url.pathname) : null;
+      if (file) return send(200, file.data, { 'content-type': file.type });
       send(404, { error: 'not_found' });
     } catch (e) {
-      if (e instanceof HttpError || (Number.isInteger(e?.status) && e.status >= 400 && e.status < 600)) {
-        send(e.status, { error: e.code ?? 'error', error_description: e.message }, e.headers ?? {});
-      } else {
-        console.error(e);
-        send(500, { error: 'server_error' });
-      }
+      sendError(send, e);
     }
   };
   // Last line of defence: nothing a client sends may take the process down.
   return http.createServer((req, res) => {
     handle(req, res).catch((e) => {
       console.error(e);
-      try { if (!res.headersSent) res.writeHead(500); res.end(); } catch { /* socket gone */ }
+      try {
+        if (!res.headersSent) res.writeHead(500);
+        res.end();
+      } catch { /* socket gone */ }
     });
   });
 }

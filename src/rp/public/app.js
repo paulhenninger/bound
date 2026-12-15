@@ -1,6 +1,6 @@
-import { loadAgentKey, resetAgentKey, openMediator, requestTokens } from '/lib/agent.js';
-import { boundFetch } from '/lib/client.js';
-import { attenuate } from '/lib/token.js';
+import { loadAgentKey, resetAgentKey, openMediator, requestTokens } from './lib/agent.js';
+import { boundFetch } from './lib/client.js';
+import { attenuate } from './lib/token.js';
 
 const $ = (s) => document.querySelector(s);
 const cfg = await (await fetch('/bound/config')).json();
@@ -109,7 +109,7 @@ $('#signout').onclick = async () => {
   store.set(null);
   await resetAgentKey();
   key = await loadAgentKey();
-  refresh();
+  await refresh();
 };
 
 // A thief with the cookie but not the key: same request, no proof.
@@ -133,7 +133,7 @@ function noteItem(n) {
   const t = document.createElement('span'); t.textContent = n.text;
   const del = Object.assign(document.createElement('button'), { className: 'link', textContent: 'Delete' });
   del.onclick = async () => {
-    try { await notesApi(`/api/notes/${encodeURIComponent(n.id)}`, { method: 'DELETE' }); loadNotes(); }
+    try { await notesApi(`/api/notes/${encodeURIComponent(n.id)}`, { method: 'DELETE' }); await loadNotes(); }
     catch (e) { $('#notes-error').textContent = e.message; }
   };
   li.append(t, del);
@@ -143,7 +143,7 @@ $('#add').onsubmit = async (e) => {
   e.preventDefault();
   const text = $('#text').value.trim();
   if (!text) return;
-  try { await notesApi('/api/notes', { method: 'POST', json: { text } }); $('#text').value = ''; loadNotes(); }
+  try { await notesApi('/api/notes', { method: 'POST', json: { text } }); $('#text').value = ''; await loadNotes(); }
   catch (err) { $('#notes-error').textContent = err.message; }
 };
 
@@ -156,7 +156,7 @@ $('#atten').onclick = async () => {
       <details class="mt"><summary class="small muted">Token blocks</summary><pre>${esc(JSON.stringify(d.blocks, null, 2))}</pre></details>`;
   } catch (e) { out.innerHTML = `<p class="err small">${esc(e.message)}</p>`; }
 };
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.codePointAt(0)};`);
 
 // ---- page state ----------------------------------------------------------
 async function refresh() {
@@ -171,6 +171,6 @@ async function refresh() {
   $('#notes-panel').classList.toggle('hidden', !user.access);
   $('#atten-panel').classList.toggle('hidden', !user.access);
   $('#connect-panel').classList.toggle('hidden', !!user.access);
-  if (user.access) loadNotes();
+  if (user.access) await loadNotes();
 }
-refresh();
+await refresh();

@@ -21,7 +21,7 @@ export async function exportPublicJwk(publicKey) {
 
 /** Strictly validate and import a public JWK. Anything but P-256 is rejected. */
 export async function importPublicJwk(jwk) {
-  if (!jwk || jwk.kty !== 'EC' || jwk.crv !== 'P-256' ||
+  if (jwk?.kty !== 'EC' || jwk.crv !== 'P-256' ||
       typeof jwk.x !== 'string' || typeof jwk.y !== 'string' || 'd' in jwk) {
     throw new Error('unsupported key: only EC P-256 public keys are allowed');
   }

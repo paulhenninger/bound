@@ -101,56 +101,18 @@ export async function attenuate(token, holder, restrictions = {}) {
  * Returns a VerifiedToken; authorization is a separate step (`allows`).
  */
 export async function verifyToken(token, opts) {
-  const { issuerKey, issuer, audience } = opts;
   const t = opts.now ?? nowSec();
   const blocks = parseToken(token);
-  const root = blocks[0].payload;
+  const root = await verifyRoot(blocks[0], opts);
 
-  if (root.v !== 1 || root.typ !== 'bound') fail('malformed', 'not a Bound token');
-  if (root.iss !== issuer) fail('invalid_issuer', 'unexpected issuer');
-  const key = await issuerKey(root.iss, root.kid);
-  if (!key) fail('invalid_issuer', 'unknown issuer key');
-  if (!(await verify(key, blocks[0].s, blocks[0].p))) fail('invalid_signature', 'root signature invalid');
-  if (typeof root.sub !== 'string' || !Array.isArray(root.aud) || typeof root.cnf?.jkt !== 'string' ||
-      !Array.isArray(root.grants) || !Number.isInteger(root.exp) || !Number.isInteger(root.iat)) {
-    fail('malformed', 'root block missing required claims');
-  }
-
-  let holder = root.cnf.jkt;
-  let exp = root.exp;
-  const grantSets = [root.grants];
-
-  for (let i = 1; i < blocks.length; i++) {
-    const { p, s, payload: b } = blocks[i];
-    if (b.prev !== await sha256b64u(blocks[i - 1].s)) fail('malformed', `block ${i} not chained`);
-    let by;
-    try { by = await importPublicJwk(b.by); } catch { fail('malformed', `block ${i} signer key invalid`); }
-    if (await thumbprint(b.by) !== holder) fail('invalid_signature', `block ${i} not signed by holder`);
-    if (!(await verify(by, s, p))) fail('invalid_signature', `block ${i} signature invalid`);
-    if (!Number.isInteger(b.iat) || b.iat < root.iat) fail('malformed', `block ${i} bad iat`);
-    if (b.exp != null) {
-      if (!Number.isInteger(b.exp)) fail('malformed', `block ${i} bad exp`);
-      exp = Math.min(exp, b.exp);
-    }
-    if (b.aud != null && !Array.isArray(b.aud)) fail('malformed', `block ${i} bad aud`);
-    if (b.grants != null) {
-      if (!Array.isArray(b.grants)) fail('malformed', `block ${i} bad grants`);
-      grantSets.push(b.grants);
-    }
-    if (b.cnf != null) {
-      if (typeof b.cnf.jkt !== 'string') fail('malformed', `block ${i} bad cnf`);
-      holder = b.cnf.jkt;
-    }
-  }
+  // What the chain allows so far; each attenuation block can only narrow it.
+  const chain = { holder: root.cnf.jkt, exp: root.exp, grantSets: [root.grants] };
+  for (let i = 1; i < blocks.length; i++) await verifyAttenuation(blocks, i, root, chain);
+  const { holder, exp, grantSets } = chain;
 
   if (root.iat > t + CLOCK_SKEW) fail('invalid_token', 'token issued in the future');
   if (t >= exp + CLOCK_SKEW) fail('expired', 'token expired');
-  if (!opts.anyAudience) {
-    if (typeof audience !== 'string') fail('invalid_request', 'verifier audience required');
-    for (const { payload } of blocks) {
-      if (payload.aud && !payload.aud.includes(audience)) fail('invalid_audience', 'token not intended for this audience');
-    }
-  }
+  if (!opts.anyAudience) checkAudience(blocks, opts.audience);
 
   return {
     root, holder, exp, grantSets,
@@ -159,6 +121,58 @@ export async function verifyToken(token, opts) {
     /** Is `action` on `url` permitted by every block? */
     allows: (url, action) => allows(grantSets, url, action),
   };
+}
+
+/** The root block: issued by `issuer`, signed by its key, with every required claim. */
+async function verifyRoot(block, { issuerKey, issuer }) {
+  const root = block.payload;
+  if (root.v !== 1 || root.typ !== 'bound') fail('malformed', 'not a Bound token');
+  if (root.iss !== issuer) fail('invalid_issuer', 'unexpected issuer');
+  const key = await issuerKey(root.iss, root.kid);
+  if (!key) fail('invalid_issuer', 'unknown issuer key');
+  if (!(await verify(key, block.s, block.p))) fail('invalid_signature', 'root signature invalid');
+  if (typeof root.sub !== 'string' || !Array.isArray(root.aud) || typeof root.cnf?.jkt !== 'string' ||
+      !Array.isArray(root.grants) || !Number.isInteger(root.exp) || !Number.isInteger(root.iat)) {
+    fail('malformed', 'root block missing required claims');
+  }
+  return root;
+}
+
+/** Block `i`: chained to the one before, signed by the current holder; then applies its narrowing to `chain`. */
+async function verifyAttenuation(blocks, i, root, chain) {
+  const { p, s, payload: b } = blocks[i];
+  if (b.prev !== await sha256b64u(blocks[i - 1].s)) fail('malformed', `block ${i} not chained`);
+  let by;
+  try { by = await importPublicJwk(b.by); } catch { fail('malformed', `block ${i} signer key invalid`); }
+  if (await thumbprint(b.by) !== chain.holder) fail('invalid_signature', `block ${i} not signed by holder`);
+  if (!(await verify(by, s, p))) fail('invalid_signature', `block ${i} signature invalid`);
+  if (!Number.isInteger(b.iat) || b.iat < root.iat) fail('malformed', `block ${i} bad iat`);
+  narrow(b, i, chain);
+}
+
+/** Fold one attenuation block's optional exp, aud, grants and cnf into `chain`. */
+function narrow(b, i, chain) {
+  if (b.exp != null) {
+    if (!Number.isInteger(b.exp)) fail('malformed', `block ${i} bad exp`);
+    chain.exp = Math.min(chain.exp, b.exp);
+  }
+  if (b.aud != null && !Array.isArray(b.aud)) fail('malformed', `block ${i} bad aud`);
+  if (b.grants != null) {
+    if (!Array.isArray(b.grants)) fail('malformed', `block ${i} bad grants`);
+    chain.grantSets.push(b.grants);
+  }
+  if (b.cnf != null) {
+    if (typeof b.cnf.jkt !== 'string') fail('malformed', `block ${i} bad cnf`);
+    chain.holder = b.cnf.jkt;
+  }
+}
+
+/** Every block that names an audience must name this verifier. */
+function checkAudience(blocks, audience) {
+  if (typeof audience !== 'string') fail('invalid_request', 'verifier audience required');
+  for (const { payload } of blocks) {
+    if (payload.aud && !payload.aud.includes(audience)) fail('invalid_audience', 'token not intended for this audience');
+  }
 }
 
 /** A request is permitted only if EVERY grant set (one per block) permits it. */

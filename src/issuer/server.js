@@ -27,7 +27,7 @@ const LOOKUP_WINDOW = 60;           // ...per this many seconds
 const SESSIONS_PER_USER = 10;       // oldest is ended when a user exceeds this
 const GRANTS_PER_USER = 100;        // live grants; more must be revoked first
 // Control, format (incl. bidi overrides) and unassigned code points: never in display text.
-const UNSAFE_TEXT = /[\p{C}]/u;
+const UNSAFE_TEXT = /\p{C}/u;
 
 /**
  * Per-address rate limits (requests per second, burst). Generous for people,
@@ -46,6 +46,20 @@ export function describeScope(res) {
   if (u.pathname === '/') return `everything at ${u.origin}`;
   if (u.pathname.endsWith('/')) return `${u.pathname} and everything under it`;
   return `only ${u.pathname}`;
+}
+
+function validateClaims(claims) {
+  if (claims === undefined) return [];
+  if (!Array.isArray(claims) || claims.some((c) => !CLAIMS.includes(c))) {
+    throw new HttpError(400, 'invalid_request', `claims must be an array of: ${CLAIMS.join(', ')}`);
+  }
+  return [...new Set(claims)];
+}
+function cleanText(v, { field, max }) {
+  if (typeof v !== 'string') throw new HttpError(400, 'invalid_request', `${field} must be a string`);
+  const t = v.trim();
+  if (!t || t.length > max || UNSAFE_TEXT.test(t)) throw new HttpError(400, 'invalid_request', `${field} must be 1-${max} printable characters`);
+  return t;
 }
 
 export async function createIssuer(opts = {}) {
@@ -188,19 +202,6 @@ export async function createIssuer(opts = {}) {
     if (typeof access !== 'object' || Array.isArray(access)) throw new HttpError(400, 'invalid_request', 'access must be an object');
     return { aud: access.aud, grants: validateGrants(access.aud, access.grants) };
   }
-  function validateClaims(claims) {
-    if (claims === undefined) return [];
-    if (!Array.isArray(claims) || claims.some((c) => !CLAIMS.includes(c))) {
-      throw new HttpError(400, 'invalid_request', `claims must be an array of: ${CLAIMS.join(', ')}`);
-    }
-    return [...new Set(claims)];
-  }
-  function cleanText(v, { field, max }) {
-    if (typeof v !== 'string') throw new HttpError(400, 'invalid_request', `${field} must be a string`);
-    const t = v.trim();
-    if (!t || t.length > max || UNSAFE_TEXT.test(t)) throw new HttpError(400, 'invalid_request', `${field} must be 1-${max} printable characters`);
-    return t;
-  }
 
   // ---- grants & token minting --------------------------------------------
   async function recordGrant(user, { client, kind, aud, grants, jkt }) {
@@ -279,7 +280,7 @@ export async function createIssuer(opts = {}) {
     if (s.fails.length >= LOOKUP_FAILURES) throw new HttpError(429, 'slow_down', 'too many wrong codes; wait a minute');
     const id = codes.get(normalizeCode(code));
     const r = id && requests.get(id);
-    if (!r || r.status !== 'pending') {
+    if (r?.status !== 'pending') {
       s.fails.push(t);
       throw new HttpError(404, 'unknown_code', 'code not found or expired');
     }
@@ -366,7 +367,10 @@ export async function createIssuer(opts = {}) {
     ['POST /api/logout', async (ctx) => {
       checkOrigin(ctx);
       // Only the session's own key can end it; the cookie alone can't.
-      const cur = await currentSession(ctx).catch((e) => { if (e.code === 'use_nonce') throw e; return null; });
+      const cur = await currentSession(ctx).catch((e) => {
+        if (e.code === 'use_nonce') throw e;
+        return null;
+      });
       if (cur) sessions.delete(ctx.cookies.bound_idp);
       ctx.res.setHeader('set-cookie', cookie(origin, 'bound_idp', '', 0));
       return { ok: !!cur };
@@ -488,7 +492,7 @@ export async function createIssuer(opts = {}) {
       const { request_id } = ctx.json();
       const r = typeof request_id === 'string' ? requests.get(request_id) : undefined;
       // Only the key that made the request may collect the result.
-      if (!r || r.jkt !== proof.jkt) throw new HttpError(400, 'invalid_request', 'unknown or expired request');
+      if (r?.jkt !== proof.jkt) throw new HttpError(400, 'invalid_request', 'unknown or expired request');
       if (r.status === 'pending') throw new HttpError(428, 'authorization_pending');
       requests.delete(r.request_id);
       if (r.status === 'denied') throw new HttpError(403, 'access_denied');
@@ -512,8 +516,15 @@ export async function createIssuer(opts = {}) {
     // Revocation by the holder, e.g. when the user signs out of the client.
     // Revoking an already-revoked or ended grant succeeds: the outcome is the same.
     ['POST /bound/revoke', async (ctx) => {
-      const g = await holderGrant(ctx).catch((e) => { if (e.code === 'renewal_window_closed') return null; throw e; });
-      if (g && !g.revoked) { g.revoked = true; g.revokedReason = 'holder'; await save(); }
+      const g = await holderGrant(ctx).catch((e) => {
+        if (e.code === 'renewal_window_closed') return null;
+        throw e;
+      });
+      if (g && !g.revoked) {
+        g.revoked = true;
+        g.revokedReason = 'holder';
+        await save();
+      }
       return { ok: true };
     }],
   ];

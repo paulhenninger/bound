@@ -196,7 +196,7 @@ test('Flow B: wrong codes are rate-limited per session', async () => {
 // ---- M5: self-asserted device names ---------------------------------------------
 
 test('Flow B: device names cannot pose as site addresses or hide text', async () => {
-  for (const name of ['https://notebook.example', 'notebook.example/login', 'Notes‮exe.ILC', 'a\u0000b', '', ' ', 'x'.repeat(65), 42]) {
+  for (const name of ['https://notebook.example', 'notebook.example/login', 'Notes\u202eexe.ILC', 'a\u0000b', '', ' ', 'x'.repeat(65), 42]) {
     const { req } = await flowBRequest(name);
     assert.equal(req.status, 400, JSON.stringify(name));
   }
@@ -270,7 +270,7 @@ test('pending Flow B requests have a hard memory cap as a last resort', async ()
 
 test('issuer validates display names, claims and access requests', async () => {
   const b = newBrowser();
-  for (const displayName of [{ evil: true }, 'A'.repeat(65), 'Ada‮', ['x']]) {
+  for (const displayName of [{ evil: true }, 'A'.repeat(65), 'Ada\u202e', ['x']]) {
     const r = await b.json(ISSUER, `${ISSUER}/webauthn/register/options`, { username: 'valid', displayName });
     assert.equal(r.status, 400, JSON.stringify(displayName).slice(0, 40));
   }
