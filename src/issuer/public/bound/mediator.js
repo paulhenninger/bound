@@ -1,10 +1,10 @@
 // The issuer side of browser-mediated sign-in (Flow A, polyfill form).
 // Message handling lives in mediator-core.js; this file is the UI.
 
-import { session, bindAuthForm, post, logout, describeGrant } from '/passkey.js';
-import { guardButtons } from '/consent-guard.js';
-import { isAllowedRpOrigin } from '/lib/origins.js';
-import { listenForRequest } from '/bound/mediator-core.js';
+import { session, bindAuthForm, post, logout, describeGrant } from '../passkey.js';
+import { guardButtons } from '../consent-guard.js';
+import { isAllowedRpOrigin } from '../lib/origins.js';
+import { listenForRequest } from './mediator-core.js';
 
 const $ = (s) => document.querySelector(s);
 const showOnly = (id) => ['waiting', 'fatal', 'auth', 'consent'].forEach((x) => $(`#${x}`).classList.toggle('hidden', x !== id));
@@ -49,7 +49,8 @@ async function consent(user, rpOrigin) {
   $('#who').textContent = `${user.displayName} (@${user.username})`;
   $('#switch').onclick = async () => { guard?.dispose(); await logout().catch(() => {}); showAuth(rpOrigin); };
   const claims = request.claims.filter((c) => ['name', 'username'].includes(c));
-  const asks = [`Know that it's you${claims.length ? ` (and see your ${claims.join(' and ')})` : ''}. It gets an ID unique to this site.`];
+  const sees = claims.length ? ` (and see your ${claims.join(' and ')})` : '';
+  const asks = [`Know that it's you${sees}. It gets an ID unique to this site.`];
   let note = '';
   if (request.access) {
     try {

@@ -17,18 +17,24 @@ export function fetchFrom(localAddress) {
     const req = http.request(url, { method: init.method ?? 'GET', headers: init.headers ?? {}, localAddress, family: 4 }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
-      res.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        resolve({
-          status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300,
-          headers: { get: (n) => { const v = res.headers[n.toLowerCase()]; return Array.isArray(v) ? v.join(', ') : v ?? null; } },
-          json: async () => JSON.parse(text), text: async () => text,
-        });
-      });
+      res.on('end', () => resolve(fetchResponse(res, Buffer.concat(chunks).toString('utf8'))));
     });
     req.on('error', reject);
     req.end(init.body === undefined ? undefined : Buffer.from(init.body));
   });
+}
+
+/** A fetch() Response-alike over a finished http.IncomingMessage. */
+function fetchResponse(res, text) {
+  const header = (n) => {
+    const v = res.headers[n.toLowerCase()];
+    return Array.isArray(v) ? v.join(', ') : v ?? null;
+  };
+  return {
+    status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300,
+    headers: { get: header },
+    json: async () => JSON.parse(text), text: async () => text,
+  };
 }
 
 /** Issuer `rates` option that turns every per-address limit off (tests run from one address). */
@@ -46,7 +52,7 @@ export class Browser {
   fetchAs(pageOrigin) {
     return async (url, init = {}) => {
       const target = new URL(url).origin;
-      const headers = { ...(init.headers ?? {}) };
+      const headers = { ...init.headers };
       if ((init.method ?? 'GET') !== 'GET') headers.origin = pageOrigin;
       const cookie = this.jar.get(target);
       if (cookie) headers.cookie = cookie;

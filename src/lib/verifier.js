@@ -94,5 +94,5 @@ export async function authenticate(req) {
 }
 
 export function wwwAuthenticate(err) {
-  return `Bound error="${err.code ?? 'invalid_request'}", error_description="${String(err.message).replace(/"/g, "'")}"`;
+  return `Bound error="${err.code ?? 'invalid_request'}", error_description="${String(err.message).replaceAll('"', "'")}"`;
 }

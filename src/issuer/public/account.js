@@ -1,14 +1,6 @@
-import { session, bindAuthForm, api, post, logout, addPasskey, describeGrant } from '/passkey.js';
+import { session, bindAuthForm, api, post, logout, addPasskey, describeGrant } from './passkey.js';
 
 const $ = (s) => document.querySelector(s);
-
-// Passkeys and the session are tied to the issuer's exact origin.
-fetch('/.well-known/bound-issuer').then((r) => r.json()).then((md) => {
-  if (md.issuer !== location.origin) {
-    $('#wrong-host').textContent = `This issuer lives at ${md.issuer}. Open it there; passkeys made here won't work.`;
-    $('#wrong-host').classList.remove('hidden');
-  }
-}).catch(() => {});
 
 function grantItem(g, user) {
   const li = document.createElement('li');
@@ -36,7 +28,7 @@ function grantItem(g, user) {
       return;
     }
     btn.disabled = true;
-    try { await post(`/api/grants/${encodeURIComponent(g.gid)}/revoke`); show(user); }
+    try { await post(`/api/grants/${encodeURIComponent(g.gid)}/revoke`); await show(user); }
     catch (e) { err.textContent = `Could not revoke: ${e.message}`; btn.disabled = false; }
   };
   li.append(head, what, when, btn, err);
@@ -88,8 +80,18 @@ $('#delete-account').onclick = async () => {
   try {
     await post('/api/account/delete', { username: $('#confirm-username').value.trim() });
     await logout().catch(() => {});
-    show(null);
+    await show(null);
   } catch (e) { $('#delete-error').textContent = e.message; }
 };
-$('#logout').onclick = async () => { await logout().catch(() => {}); show(null); };
-show(await session());
+$('#logout').onclick = async () => { await logout().catch(() => {}); await show(null); };
+await show(await session());
+
+// Passkeys and the session are tied to the issuer's exact origin. Checked last, so a
+// slow answer never holds up the page.
+try {
+  const md = await (await fetch('/.well-known/bound-issuer')).json();
+  if (md.issuer !== location.origin) {
+    $('#wrong-host').textContent = `This issuer lives at ${md.issuer}. Open it there; passkeys made here won't work.`;
+    $('#wrong-host').classList.remove('hidden');
+  }
+} catch { /* the warning is a courtesy; without it the page still works */ }

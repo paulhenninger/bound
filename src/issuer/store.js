@@ -65,7 +65,7 @@ export function saver(dataFile, db) {
 /** Drop keys past their retirement. The newest key is never retired. */
 export function pruneKeys(db, t = now()) {
   const before = db.keys.length;
-  db.keys = db.keys.filter((k, i) => i === db.keys.length - 1 || !(k.retireAt <= t));
+  db.keys = db.keys.filter((k, i) => i === db.keys.length - 1 || k.retireAt === undefined || k.retireAt > t);
   return db.keys.length !== before;
 }
 

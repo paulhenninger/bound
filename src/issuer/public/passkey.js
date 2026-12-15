@@ -3,9 +3,9 @@
 // The issuer session is device-bound: every call carries a proof from a
 // non-extractable key this page keeps in IndexedDB, so the session cookie on
 // its own is worthless (SPEC §13).
-import { b64u, unb64u } from '/lib/encoding.js';
-import { boundFetch } from '/lib/client.js';
-import { loadAgentKey, resetAgentKey } from '/lib/agent.js';
+import { b64u, unb64u } from './lib/encoding.js';
+import { boundFetch } from './lib/client.js';
+import { loadAgentKey, resetAgentKey } from './lib/agent.js';
 
 const KEY_NAME = 'issuer-session';
 let key = loadAgentKey(KEY_NAME);

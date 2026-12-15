@@ -58,21 +58,29 @@ export class RateLimiter {
   #lastSweep = 0;
   constructor({ rate, burst, max = 100000 }) { this.rate = rate; this.burst = burst; this.max = max; }
   #level(b, t) { return Math.min(this.burst, b.tokens + (t - b.t) * this.rate); }
+  /** `key`'s bucket, created full; null (not limited) when the table is full of active keys. */
+  #bucket(key, t) {
+    let b = this.#buckets.get(key);
+    if (b) return b;
+    if (this.#buckets.size >= this.max) {
+      this.#sweep(t);
+      if (this.#buckets.size >= this.max) return null;
+    }
+    b = { tokens: this.burst, t };
+    this.#buckets.set(key, b);
+    return b;
+  }
+  /** Forget buckets that have refilled, at most once a second: sweeping is O(n). */
+  #sweep(t) {
+    if (t - this.#lastSweep < 1) return;
+    this.#lastSweep = t;
+    for (const [k, x] of this.#buckets) if (this.#level(x, t) >= this.burst) this.#buckets.delete(k);
+  }
   /** Take `n` tokens for `key`. Throws RateLimitError when the bucket is empty. */
   take(key, n = 1) {
     const t = Date.now() / 1000;
-    let b = this.#buckets.get(key);
-    if (!b) {
-      if (this.#buckets.size >= this.max) {
-        if (t - this.#lastSweep >= 1) {   // at most once a second: sweeping is O(n)
-          this.#lastSweep = t;
-          for (const [k, x] of this.#buckets) if (this.#level(x, t) >= this.burst) this.#buckets.delete(k);
-        }
-        if (this.#buckets.size >= this.max) return;
-      }
-      b = { tokens: this.burst, t };
-      this.#buckets.set(key, b);
-    }
+    const b = this.#bucket(key, t);
+    if (!b) return;
     b.tokens = this.#level(b, t);
     b.t = t;
     if (b.tokens < n) throw new RateLimitError((n - b.tokens) / this.rate);

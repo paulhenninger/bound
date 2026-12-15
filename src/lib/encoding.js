@@ -11,17 +11,20 @@ export function b64u(bytes) {
   bytes = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    bin += String.fromCodePoint(...bytes.subarray(i, i + 0x8000));
   }
-  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64 = btoa(bin);
+  let end = b64.length;
+  while (end > 0 && b64[end - 1] === '=') end -= 1;
+  return b64.slice(0, end).replaceAll('+', '-').replaceAll('/', '_');
 }
 
 export function unb64u(s) {
   if (typeof s !== 'string' || !/^[A-Za-z0-9_-]*$/.test(s)) throw new Error('invalid base64url');
   const pad = s.length % 4 === 0 ? '' : '='.repeat(4 - (s.length % 4));
-  const bin = atob(s.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const bin = atob(s.replaceAll('-', '+').replaceAll('_', '/') + pad);
   const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.codePointAt(i);
   return out;
 }
 

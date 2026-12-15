@@ -52,19 +52,33 @@ export async function createProof(holder, { method, url, token, body, nonce }) {
  * key it expects (token holder, or session key).
  */
 export async function verifyProof(proof, opts) {
+  const payload = await readSignedProof(proof);
+  const t = opts.now ?? nowSec();
+  if (!Number.isInteger(payload.iat) || Math.abs(t - payload.iat) > PROOF_MAX_AGE) fail('invalid_proof', 'proof stale');
+  await checkRequestBinding(payload, opts);
+  if (typeof payload.jti !== 'string' || payload.jti.length < MIN_JTI_LENGTH || payload.jti.length > 128) fail('invalid_proof', 'bad jti');
+  if (opts.nonces && !(await opts.nonces.valid(payload.nonce, t))) fail('use_nonce', 'proof must carry a fresh server nonce');
+  if (!opts.replay.add(payload.jti, payload.iat + PROOF_MAX_AGE * 2)) fail('replayed', 'proof replayed');
+
+  return { jwk: payload.jwk, jkt: await thumbprint(payload.jwk), payload };
+}
+
+/** The proof's payload, once its shape and its signature by its own key check out. */
+async function readSignedProof(proof) {
   if (typeof proof !== 'string' || proof.length > 4096) fail('invalid_proof', 'proof missing');
   const segs = proof.split('.');
   if (segs.length !== 2) fail('invalid_proof', 'malformed proof');
   let payload;
   try { payload = unb64uJson(segs[0]); } catch { fail('invalid_proof', 'malformed proof'); }
   if (payload?.typ !== 'bound-proof') fail('invalid_proof', 'wrong proof type');
-
   let key;
   try { key = await importPublicJwk(payload.jwk); } catch { fail('invalid_proof', 'bad proof key'); }
   if (!(await verify(key, segs[1], segs[0]))) fail('invalid_proof', 'bad proof signature');
+  return payload;
+}
 
-  const t = opts.now ?? nowSec();
-  if (!Number.isInteger(payload.iat) || Math.abs(t - payload.iat) > PROOF_MAX_AGE) fail('invalid_proof', 'proof stale');
+/** The proof must describe exactly the request received: method, URL, body and token. */
+async function checkRequestBinding(payload, opts) {
   if (payload.htm !== opts.method.toUpperCase()) fail('invalid_proof', 'method mismatch');
   if (payload.htu !== htu(opts.url)) fail('invalid_proof', 'url mismatch');
   if (payload.bdy !== await bodyHash(opts.body)) fail('invalid_proof', 'body mismatch');
@@ -73,11 +87,6 @@ export async function verifyProof(proof, opts) {
   } else if (payload.ath) {
     fail('invalid_proof', 'unexpected ath');
   }
-  if (typeof payload.jti !== 'string' || payload.jti.length < MIN_JTI_LENGTH || payload.jti.length > 128) fail('invalid_proof', 'bad jti');
-  if (opts.nonces && !(await opts.nonces.valid(payload.nonce, t))) fail('use_nonce', 'proof must carry a fresh server nonce');
-  if (!opts.replay.add(payload.jti, payload.iat + PROOF_MAX_AGE * 2)) fail('replayed', 'proof replayed');
-
-  return { jwk: payload.jwk, jkt: await thumbprint(payload.jwk), payload };
 }
 
 /**
