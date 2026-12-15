@@ -197,15 +197,20 @@ test('Sealer: round-trips, and refuses tampered, foreign and expired values', as
 });
 
 test('RateLimiter: burst, refill, and failing open when its table is full', async () => {
-  const rl = new RateLimiter({ rate: 1000, burst: 3, max: 2 });
+  // Refills one token a minute, so nothing can come back while the test runs: the refusal
+  // below cannot depend on how fast the clock moves (Windows' steps by up to ~15 ms).
+  const rl = new RateLimiter({ rate: 1 / 60, burst: 3, max: 2 });
   for (let i = 0; i < 3; i++) rl.take('a');
-  assert.throws(() => rl.take('a'), (e) => e instanceof RateLimitError && e.status === 429 && Number(e.headers['retry-after']) >= 1);
-  await new Promise((r) => setTimeout(r, 10));
-  rl.take('a');   // refilled
+  assert.throws(() => rl.take('a'), (e) => e instanceof RateLimitError && e.status === 429 && Number(e.headers['retry-after']) >= 59);
   rl.take('b');
-  // Table full of active clients: a new client is let through rather than locked out.
-  for (let i = 0; i < 10; i++) rl.take(`new${i}`);
-  const slow = new RateLimiter({ rate: 1 / 60, burst: 1 });
-  slow.take('x');
-  assert.throws(() => slow.take('x'), (e) => Number(e.headers['retry-after']) >= 59);
+  // Table full of active clients (neither has refilled, so a sweep frees nothing): a new
+  // client is let through rather than locked out, even past a whole burst.
+  for (let i = 0; i < 10; i++) {
+    for (let j = 0; j < 4; j++) rl.take(`new${i}`);
+  }
+  // Refill: a fast limiter, where waiting longer can only make the take more certain.
+  const fast = new RateLimiter({ rate: 1000, burst: 1 });
+  fast.take('x');
+  await new Promise((r) => setTimeout(r, 20));
+  fast.take('x');   // refilled
 });
